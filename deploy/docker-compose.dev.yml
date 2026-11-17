@@ -1,0 +1,51 @@
+# Phase 1 — MediaMTX + video-control on Docker Desktop (Mac) or Linux.
+# No host networking. Before start on Mac:
+#   export MTX_WEBRTCADDITIONALHOSTS="$(ipconfig getifaddr en0)"
+#
+# From repo root:
+#   make up
+#   make smoke
+
+name: mavlink-video
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1.21.4
+    container_name: mavlink-video-mediamtx
+    restart: unless-stopped
+    ports:
+      - "8890:8890/udp"
+      - "8889:8889/tcp"
+      - "8189:8189/udp"
+      - "127.0.0.1:9997:9997"
+      - "127.0.0.1:9998:9998"
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: ${MTX_WEBRTCADDITIONALHOSTS:-}
+    volumes:
+      - ../config/mediamtx.yml:/mediamtx.yml:ro
+    # Official image has no wget/curl — do not add a healthcheck that always fails.
+    # Aggregate readiness is video-control GET /readyz (probes Control API).
+
+  video-control:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.video-control
+    container_name: mavlink-video-control
+    restart: unless-stopped
+    depends_on:
+      mediamtx:
+        condition: service_started
+    environment:
+      VIDEO_CONTROL_LISTEN: ":8088"
+      VIDEO_CONTROL_MEDIAMTX_API_URL: "http://mediamtx:9997"
+      VIDEO_CONTROL_LOG_LEVEL: "info"
+      VIDEO_CONTROL_MEDIAMTX_TIMEOUT: "2s"
+      VIDEO_CONTROL_SHUTDOWN_TIMEOUT: "10s"
+    ports:
+      - "127.0.0.1:8088:8088"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8088/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 5s

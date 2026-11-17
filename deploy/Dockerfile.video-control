@@ -1,0 +1,18 @@
+# Multi-stage static-ish build for video-control (Phase 1).
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+RUN apk add --no-cache git ca-certificates
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/video-control ./cmd/video-control
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates wget \
+  && adduser -D -H -u 65532 nonroot
+WORKDIR /
+COPY --from=build /out/video-control /video-control
+COPY config/video-control.local.yaml /config/video-control.yaml
+USER nonroot
+EXPOSE 8088
+ENTRYPOINT ["/video-control", "-config", "/config/video-control.yaml"]

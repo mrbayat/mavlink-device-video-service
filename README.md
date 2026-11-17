@@ -1,6 +1,3 @@
-# mavlink-device-video-service
-
-
 
 ## Getting started
 
@@ -91,3 +88,102 @@ For open source projects, say how it is licensed.
 
 ## Project status
 If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+=======
+Phase 1 skeleton of the **Video Service** (ARCHITECTURE §6): MediaMTX for SRT ingest + WebRTC egress, plus a minimal Go **video-control** sidecar (health / ready / stream list).
+
+This is the permanent home for what Phase 0 prototyped under `mavlink-device-agent-service/tools/video-spike/srt-push/`.
+
+## Ports
+
+| Port | Proto | Exposed to | Purpose |
+|---|---|---|---|
+| **8890** | UDP | host / field | SRT ingest (Pi publishes here) |
+| **8889** | TCP | host / LAN | WebRTC / WHEP HTTP |
+| **8189** | UDP | host / LAN | WebRTC ICE (single UDP port) |
+| **8088** | TCP | **127.0.0.1 only** | video-control HTTP (`/healthz`, `/readyz`, `/v1/streams`) |
+| **9997** | TCP | **127.0.0.1 only** | MediaMTX Control API |
+| **9998** | TCP | **127.0.0.1 only** | MediaMTX metrics |
+
+## How to run (Mac Docker Desktop)
+
+```bash
+export MTX_WEBRTCADDITIONALHOSTS="$(ipconfig getifaddr en0)"
+make up          # builds video-control, starts both containers
+make smoke       # automatic PASS/FAIL (ffmpeg SRT publish + negative path + readyz)
+make logs
+make down
+```
+
+Unit tests / vet:
+
+```bash
+make test
+make vet
+```
+
+## Point the Pi at this service
+
+DEV auth is `authMethod: internal` with user `any` (anonymous allowed). **No credentials are required.** Use the same Phase 0 streamid:
+
+```bash
+./stream-srt.sh \
+  --res 1280x720@30 \
+  --bitrate 2500000 \
+  --addr <MAC_LAN_IP>:8890 \
+  --streamid publish:dm/<dm_link_id>/cam0 \
+  --latency 120
+```
+
+If you later add a named user/password (not Phase 1), SRT credentials append as:
+
+```text
+publish:<path>:<user>:<pass>
+```
+
+example: `publish:dm/<id>/cam0:myuser:mypass`
+
+Watch in a browser **on the Mac** (WebRTC without HTTPS only works on `localhost`):
+
+```text
+http://localhost:8889/dm/<dm_link_id>/cam0
+```
+
+Browsers require **HTTPS** for WebRTC except on `localhost`. Production WHEP must sit behind TLS (later phase).
+
+## Path policy
+
+Only paths matching `^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$` are accepted. There is **no** `all_others` catch-all.
+
+## MediaMTX image
+
+Pinned: **`bluenviron/mediamtx:1.21.4`** (never `latest`).
+
+| Arch (manifest) | Present |
+|---|---|
+| linux/amd64 | yes |
+| linux/arm64 | yes (native on Apple Silicon) |
+| linux/arm/v7 | yes |
+| linux/arm/v6 | yes |
+
+### Config keys changed vs Phase 0 / 1.12.2
+
+| Key | 1.12.2 | 1.21.4 |
+|---|---|---|
+| WebRTC CORS | `webrtcAllowOrigin: "*"` (singular string) | `webrtcAllowOrigins: ["*"]` (plural array) |
+| MoQ | not present / unused | `moq: false` (defaults **on** in 1.21.x; disabled here) |
+| Path timeout | `sourceOnDemandStartTimeout` on publisher path | removed (only meaningful with `sourceOnDemand: true`) |
+
+Unchanged and still valid: `authMethod` / `authInternalUsers`, `api`/`metrics`, `writeQueueSize`, `readTimeout`/`writeTimeout`, `rtsp`/`rtmp`/`hls`/`playback` off, `srt`/`webrtc` listeners, regex `paths`.
+
+Readiness: the official image has **no wget/curl**, so MediaMTX has **no compose healthcheck**. Use `GET http://127.0.0.1:8088/readyz` (video-control probes the Control API).
+
+## Not yet implemented
+
+- Auth via `authMethod: http` / mTLS tokens (Phase 6)
+- Kafka policy / presence / recording / settings events (Phases 6–9)
+- MinIO recording + playback API (Phase 9)
+- MediaMTX hooks (`runOn*`) (Phase 7/9)
+- TLS / HTTPS for WHEP in production
+- Multi-node HA (after Phase 11)
+
+`/v1/streams` is **dev/debug only** and has **no authentication** in Phase 1.

@@ -1,0 +1,8 @@
+# Local / compose defaults for video-control (Phase 1 skeleton).
+listen: ":8088"
+mediamtx_api_url: "http://127.0.0.1:9997"
+log_level: "info"
+# Bound MediaMTX Control API round-trip for /readyz and /v1/streams.
+mediamtx_timeout: "2s"
+# Process exit after SIGINT/SIGTERM.
+shutdown_timeout: "10s"
