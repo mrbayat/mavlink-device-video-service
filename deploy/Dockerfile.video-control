@@ -1,18 +1,22 @@
-# Multi-stage static-ish build for video-control (Phase 1).
+# Build context is the mavlink-router-group directory so the replace
+# directive can see ../mavlink-device-router-service.
 FROM golang:1.25-alpine AS build
 WORKDIR /src
 RUN apk add --no-cache git ca-certificates
-COPY go.mod go.sum ./
+COPY mavlink-device-router-service /src/mavlink-device-router-service
+COPY mavlink-device-video-service/go.mod mavlink-device-video-service/go.sum /src/mavlink-device-video-service/
+WORKDIR /src/mavlink-device-video-service
 RUN go mod download
-COPY . .
+COPY mavlink-device-video-service /src/mavlink-device-video-service
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/video-control ./cmd/video-control
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates wget \
+RUN apk add --no-cache ca-certificates wget su-exec \
   && adduser -D -H -u 65532 nonroot
 WORKDIR /
 COPY --from=build /out/video-control /video-control
-COPY config/video-control.local.yaml /config/video-control.yaml
-USER nonroot
-EXPOSE 8088
-ENTRYPOINT ["/video-control", "-config", "/config/video-control.yaml"]
+COPY mavlink-device-video-service/config/video-control.local.yaml /config/video-control.yaml
+COPY mavlink-device-video-service/deploy/entrypoint.sh /entrypoint.sh
+RUN chmod 0755 /entrypoint.sh
+EXPOSE 8088 8443
+ENTRYPOINT ["/entrypoint.sh"]

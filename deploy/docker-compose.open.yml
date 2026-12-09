@@ -1,0 +1,45 @@
+# Phase 1 open stack. DEV ONLY anonymous publish/read.
+#   make up-open
+#   make smoke-open
+
+name: mavlink-video-open
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1.21.4
+    container_name: mavlink-video-mediamtx-open
+    restart: unless-stopped
+    ports:
+      - "8890:8890/udp"
+      - "8889:8889/tcp"
+      - "8189:8189/udp"
+      - "127.0.0.1:9997:9997"
+      - "127.0.0.1:9998:9998"
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: ${MTX_WEBRTCADDITIONALHOSTS:-}
+    volumes:
+      - ../config/mediamtx.dev-open.yml:/mediamtx.yml:ro
+
+  video-control:
+    build:
+      context: ../..
+      dockerfile: mavlink-device-video-service/deploy/Dockerfile.video-control
+    container_name: mavlink-video-control-open
+    restart: unless-stopped
+    depends_on:
+      mediamtx:
+        condition: service_started
+    environment:
+      VIDEO_CONTROL_LISTEN: ":8088"
+      VIDEO_CONTROL_MEDIAMTX_API_URL: "http://mediamtx:9997"
+      VIDEO_CONTROL_LOG_LEVEL: "info"
+      VIDEO_CONTROL_MEDIAMTX_TIMEOUT: "2s"
+      VIDEO_CONTROL_SHUTDOWN_TIMEOUT: "10s"
+    ports:
+      - "127.0.0.1:8088:8088"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8088/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 5s

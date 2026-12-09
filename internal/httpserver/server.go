@@ -9,31 +9,65 @@ import (
 	"time"
 
 	"mavlink-device-video-service/internal/mediamtx"
+	"mavlink-device-video-service/internal/policy"
+	"mavlink-device-video-service/internal/session"
+	"mavlink-device-video-service/internal/token"
 )
 
-// Server is the Phase 1 video-control HTTP surface.
-type Server struct {
-	log     *slog.Logger
-	mtx     *mediamtx.Client
-	srv     *http.Server
-	listen  string
-	timeout time.Duration
+// Deps is everything the plain HTTP listener needs.
+type Deps struct {
+	Listen        string
+	MTX           *mediamtx.Client
+	APITimeout    time.Duration
+	Log           *slog.Logger
+	Policy        *policy.Store
+	Tokens        *token.Store
+	Sessions      *session.Tracker
+	RequirePolicy bool
 }
 
-// New builds the HTTP server (not started).
-func New(listen string, mtx *mediamtx.Client, apiTimeout time.Duration, log *slog.Logger) *Server {
-	if apiTimeout <= 0 {
-		apiTimeout = 2 * time.Second
+// Server is the loopback HTTP surface: health, streams, and the MediaMTX auth hook.
+type Server struct {
+	log           *slog.Logger
+	mtx           *mediamtx.Client
+	policy        *policy.Store
+	tokens        *token.Store
+	sessions      *session.Tracker
+	requirePolicy bool
+	srv           *http.Server
+	listen        string
+	timeout       time.Duration
+}
+
+// New builds the plain HTTP server (not started).
+func New(d Deps) *Server {
+	if d.APITimeout <= 0 {
+		d.APITimeout = 2 * time.Second
 	}
-	s := &Server{log: log, mtx: mtx, listen: listen, timeout: apiTimeout}
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	s := &Server{
+		log:           d.Log,
+		mtx:           d.MTX,
+		policy:        d.Policy,
+		tokens:        d.Tokens,
+		sessions:      d.Sessions,
+		requirePolicy: d.RequirePolicy,
+		listen:        d.Listen,
+		timeout:       d.APITimeout,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /v1/streams", s.handleStreams)
+	mux.HandleFunc("POST /v1/auth", s.handleAuth)
 	s.srv = &http.Server{
-		Addr:              listen,
+		Addr:              d.Listen,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
 	}
 	return s
 }
@@ -57,7 +91,7 @@ func (s *Server) ListenAndServe() error {
 	return err
 }
 
-// Shutdown stops the server with a bounded timeout from ctx.
+// Shutdown stops the server with the deadline in ctx.
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.srv.Shutdown(ctx)
 }
@@ -67,16 +101,46 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	body := s.readyBody("")
+	if s.requirePolicy && (s.policy == nil || !s.policy.Loaded()) {
+		body["ready"] = false
+		body["reason"] = "policy_not_loaded"
+		writeJSON(w, http.StatusServiceUnavailable, body)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	if err := s.mtx.Health(ctx); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"status": "not_ready",
-			"reason": err.Error(),
-		})
+		body["ready"] = false
+		body["reason"] = err.Error()
+		writeJSON(w, http.StatusServiceUnavailable, body)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	body["ready"] = true
+	body["reason"] = ""
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) readyBody(reason string) map[string]any {
+	st := policy.Status{}
+	if s.policy != nil {
+		st = s.policy.Status()
+	}
+	loadedAt := ""
+	if !st.LoadedAt.IsZero() {
+		loadedAt = st.LoadedAt.UTC().Format(time.RFC3339)
+	}
+	source := string(st.Source)
+	return map[string]any{
+		"ready":                 false,
+		"reason":                reason,
+		"policy_revision":       st.Revision,
+		"policy_loaded_at":      loadedAt,
+		"policy_source":         source,
+		"endpoints":             st.Endpoints,
+		"grants":                st.Grants,
+		"policy_rejected_total": st.RejectedTotal,
+	}
 }
 
 type streamView struct {
@@ -88,7 +152,6 @@ type streamView struct {
 }
 
 func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
-	// DEV ONLY — no auth in Phase 1.
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	items, err := s.mtx.GetPaths(ctx)
@@ -113,4 +176,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fpPrefix(fp string) string {
+	if len(fp) >= 8 {
+		return fp[:8]
+	}
+	return fp
 }

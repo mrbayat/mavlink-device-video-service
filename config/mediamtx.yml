@@ -1,42 +1,25 @@
 ###############################################
-# mavlink-device-video-service — MediaMTX (Phase 1, DEV)
+# mavlink-device-video-service — MediaMTX (Phase 6a, secured)
 # Pinned image: bluenviron/mediamtx:1.21.4
-# Architectures (Docker Hub manifest): linux/amd64, linux/arm64, linux/arm/v6, linux/arm/v7
-# Every key must remain valid for that tag.
+# Publish and read are allowed only when video-control accepts the auth hook.
 ###############################################
 
 logLevel: info
 logDestinations: [stdout]
 
-# DEV ONLY — Phase 6 replaces this with authMethod: http → video-control.
-# user "any" includes anonymous clients (empty user/pass). Publish/read need no
-# credentials; streamid stays publish:dm/<id>/cam0 (see README).
-# API/metrics are NOT granted on the open "any" row.
-authMethod: internal
-authInternalUsers:
-  - user: any
-    pass:
-    ips: []
-    permissions:
-      - action: publish
-        path:
-      - action: read
-        path:
-  # Control API + metrics: loopback + private ranges (compose network → video-control).
-  - user: any
-    pass:
-    ips: ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-    permissions:
-      - action: api
-      - action: metrics
+# video-control is the authorization point. Any status outside 200-299 is a deny.
+# api, metrics, and pprof skip the hook (authHTTPExclude). Those listeners stay on
+# 127.0.0.1 at the host, so they are not reachable from outside the machine.
+authMethod: http
+authHTTPAddress: http://video-control:8088/v1/auth
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
 
 api: true
 apiAddress: :9997
-# Bound write queue: a slow WebRTC/SRT reader drops its own packets only (ARCHITECTURE §6).
 writeQueueSize: 512
-
-# Read/write deadlines for publishers and readers. Prevents hung sockets
-# from holding path state forever on flaky LTE.
 readTimeout: 10s
 writeTimeout: 10s
 
@@ -46,27 +29,24 @@ metricsAddress: :9998
 rtsp: false
 rtmp: false
 hls: false
-# Playback and recording are Phase 9 — leave off in Phase 1.
 playback: false
-# MoQ defaults on in 1.21.x; disable until a later phase needs it (avoids extra ports/certs).
 moq: false
 
 webrtc: true
 webrtcAddress: :8889
 webrtcEncryption: false
-# 1.21.x: plural array (1.12.2 used singular webrtcAllowOrigin string).
 webrtcAllowOrigins: ["*"]
 webrtcLocalUDPAddress: :8189
 webrtcLocalTCPAddress: ""
 webrtcIPsFromInterfaces: true
-# Docker Desktop Mac: set LAN IP via MTX_WEBRTCADDITIONALHOSTS (compose env).
 webrtcAdditionalHosts: []
 
 srt: true
 srtAddress: :8890
 
-# Accept ONLY ARCHITECTURE path names: dm/<id>/camN. No all_others catch-all —
-# anything else is rejected for publish and read.
+# overridePublisher is intentionally omitted.
+# MediaMTX 1.21.4 defaults it to yes: a second publisher replaces the first.
+# Do not change that here; it is an availability trade-off decided later.
 paths:
   "~^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$":
     source: publisher

@@ -1,8 +1,15 @@
-# Local / compose defaults for video-control (Phase 1 skeleton).
+# Open / local defaults. The secured stack mounts video-control.secured.yaml.
 listen: ":8088"
 mediamtx_api_url: "http://127.0.0.1:9997"
 log_level: "info"
-# Bound MediaMTX Control API round-trip for /readyz and /v1/streams.
 mediamtx_timeout: "2s"
-# Process exit after SIGINT/SIGTERM.
 shutdown_timeout: "10s"
+reconcile_interval: "10s"
+token:
+  listen: ":8443"
+  ttl: "60s"
+  max_active: 10000
+kafka:
+  topic: mavlink.router.policy.events
+  group_id: mavlink-device-video-control
+  timeout: "5s"

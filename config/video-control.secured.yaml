@@ -1,0 +1,24 @@
+# Secured compose. Certs are copied to /run/certs by the container entrypoint.
+listen: ":8088"
+log_level: "info"
+mediamtx_timeout: "2s"
+shutdown_timeout: "10s"
+reconcile_interval: "10s"
+mediamtx:
+  api_url: "http://mediamtx:9997"
+tls:
+  ca_file: /run/certs/ca.pem
+  cert_file: /run/certs/server.pem
+  key_file: /run/certs/server.key
+token:
+  listen: ":8443"
+  ttl: "60s"
+  max_active: 10000
+kafka:
+  brokers:
+    - kafka:9092
+  topic: mavlink.router.policy.events
+  group_id: mavlink-device-video-control
+  timeout: "5s"
+policy:
+  cache_file: /var/lib/video-control/policy.json

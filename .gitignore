@@ -1,6 +1,8 @@
 bin/
 dist/
 .env
+deploy/certs/
+deploy/bench/
 *.exe
 *.test
 coverage.out
