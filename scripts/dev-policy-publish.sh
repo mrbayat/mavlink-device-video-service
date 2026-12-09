@@ -42,6 +42,7 @@ PY
 
 if ! docker exec -i "${CONTAINER}" /opt/kafka/bin/kafka-console-producer.sh \
   --bootstrap-server localhost:9092 \
+  --producer.config /etc/kafka/client.properties \
   --topic "${TOPIC}" <<<"${PAYLOAD}" >/dev/null; then
   echo "kafka produce failed (is the secured stack up?)" >&2
   exit 1

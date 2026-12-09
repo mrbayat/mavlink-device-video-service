@@ -1,0 +1,51 @@
+###############################################
+# mavlink-device-video-service — MediaMTX staging
+# Pinned image: bluenviron/mediamtx:1.21.4
+# TLS for WHEP signalling: webrtcEncryption + webrtcServerKey/Cert
+# ICE UDP port must be published under the SAME host port number (WebRTC).
+###############################################
+
+logLevel: info
+logDestinations: [stdout]
+
+authMethod: http
+authHTTPAddress: http://mavlink-device-video-control:8088/v1/auth
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+
+api: true
+apiAddress: :9997
+writeQueueSize: 512
+readTimeout: 10s
+writeTimeout: 10s
+
+metrics: true
+metricsAddress: :9998
+
+rtsp: false
+rtmp: false
+hls: false
+playback: false
+moq: false
+
+webrtc: true
+webrtcAddress: :8889
+# HTTPS for the WHEP signalling channel (MediaMTX 1.21.4 option names).
+webrtcEncryption: true
+webrtcServerKey: /certs/server.key
+webrtcServerCert: /certs/server.pem
+webrtcAllowOrigins: ["*"]
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: true
+# Set at runtime via MTX_WEBRTCADDITIONALHOSTS (VIDEO_PUBLIC_HOST).
+webrtcAdditionalHosts: []
+
+srt: true
+srtAddress: :8890
+
+paths:
+  "~^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$":
+    source: publisher

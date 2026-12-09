@@ -1,0 +1,222 @@
+# Video Service — staging deploy (next to the Router)
+
+Additive and reversible. Does **not** edit or restart the Router compose.
+
+## 1. Prerequisites
+
+| Port | Proto | Purpose | Remap? |
+|---:|---|---|---|
+| 8890 | UDP | SRT ingest (Pi) | yes (clients use config) |
+| 8889 | TCP | WHEP HTTPS | yes |
+| 8189 | UDP | WebRTC ICE | **no** — same host port required |
+| 8443 | TCP | mTLS token API | yes |
+| 18088 (default) | TCP | health/ready (localhost only) | yes via `VIDEO_CONTROL_HEALTH_PORT` |
+| 9997/9998 | TCP | MediaMTX API/metrics (localhost) | n/a |
+
+- Docker network `shared_network` exists (Router already uses it).
+- Registry login when pushing/pulling: `docker login registry.hamdocker.ir`
+- Deploy directory on the server (sibling of the Router):  
+  `/opt/mission-planner/mavlink-group/mavlink-device-video-service/`
+
+## 2. Build the image (Apple Silicon Mac → linux/amd64 server)
+
+From the workspace root `mavlink-router-group/` (build context needs the sibling router module):
+
+```bash
+TAG="$(date +%Y%m%d)-$(git -C mavlink-device-video-service rev-parse --short HEAD)"
+IMAGE="registry.hamdocker.ir/matfa/docker-images/software-project/mission-planner/mavlink-group/mavlink-device-video-control:${TAG}"
+
+docker build --platform linux/amd64 \
+  -f mavlink-device-video-service/deploy/Dockerfile.video-control \
+  -t "${IMAGE}" \
+  .
+```
+
+### Option A — push to the registry
+
+```bash
+docker login registry.hamdocker.ir
+docker push "${IMAGE}"
+# On the server: docker pull "${IMAGE}"
+```
+
+### Option B — save / copy / load (no registry pull on the server)
+
+```bash
+docker save "${IMAGE}" | gzip > "/tmp/video-control-${TAG}.tar.gz"
+# copy the archive to the server, then:
+gunzip -c "video-control-${TAG}.tar.gz" | docker load
+```
+
+MediaMTX: default image is `bluenviron/mediamtx:1.21.4`. On the Oracium server that cannot reach Docker Hub, set in `.env`:
+
+```bash
+MEDIAMTX_IMAGE=registry.hamdocker.ir/matfa/docker-images/bluenviron/mediamtx:1.21.4
+```
+
+## 3. Package and unpack the deploy files
+
+On the Mac (from `mavlink-device-video-service/`):
+
+```bash
+make dist-staging
+# → dist/video-staging-<version>.tar.gz
+```
+
+On the server:
+
+```bash
+sudo mkdir -p /opt/mission-planner/mavlink-group/mavlink-device-video-service
+sudo tar -C /opt/mission-planner/mavlink-group/mavlink-device-video-service \
+  --strip-components=1 -xzf video-staging-<version>.tar.gz
+cd /opt/mission-planner/mavlink-group/mavlink-device-video-service
+```
+
+Layout after unpack:
+
+```text
+docker-compose.staging.yml
+.env.staging.example
+STAGING.md
+config/mediamtx.staging.yml
+config/video-control.staging.yaml
+scripts/staging-check.sh
+nginx-gateway/upstreams.conf
+nginx-gateway/servers.conf
+```
+
+## 4. Create `.env` (Kafka from the Router, without printing secrets)
+
+```bash
+cd /opt/mission-planner/mavlink-group/mavlink-device-video-service
+cp .env.staging.example .env
+
+# Drop placeholder Kafka lines, then append the Router's real ones (do not cat/print).
+ROUTER_ENV=/opt/mission-planner/mavlink-group/mavlink-device-router-service/.env
+grep -vE '^(KAFKA_BROKERS|KAFKA_USERNAME|KAFKA_PASSWORD)=' .env > .env.tmp && mv .env.tmp .env
+grep -E '^(KAFKA_BROKERS|KAFKA_USERNAME|KAFKA_PASSWORD)=' "${ROUTER_ENV}" >> .env
+
+# Set the image tag you built/loaded and the public host (edit in place).
+# VIDEO_CONTROL_IMAGE=...:<tag>
+# VIDEO_PUBLIC_HOST=mavlink.router.oracium.ir
+# MTX_WEBRTCADDITIONALHOSTS=mavlink.router.oracium.ir
+# VIDEO_CONTROL_HEALTH_PORT=18088   # change if 18088 is also taken
+# Optional mirror:
+# MEDIAMTX_IMAGE=registry.hamdocker.ir/matfa/docker-images/bluenviron/mediamtx:1.21.4
+```
+
+## 5. Certificates
+
+Copy from the Router’s `certs/` (do **not** change the Router’s files). Owner = the deploying user; modes that worked in the field:
+
+```bash
+DEPLOY_USER="$(whoami)"
+mkdir -p certs
+sudo cp /opt/mission-planner/mavlink-group/mavlink-device-router-service/certs/ca.pem certs/
+sudo cp /opt/mission-planner/mavlink-group/mavlink-device-router-service/certs/server.pem certs/
+sudo cp /opt/mission-planner/mavlink-group/mavlink-device-router-service/certs/server.key certs/
+sudo chown "${DEPLOY_USER}:${DEPLOY_USER}" certs/ca.pem certs/server.pem certs/server.key
+chmod 0644 certs/ca.pem certs/server.pem
+chmod 0600 certs/server.key
+```
+
+- **video-control** entrypoint runs as root, copies into `/run/certs` with mode 0400 for the nonroot process.
+- **MediaMTX** image reads `/certs/server.key` as root — 0600 is fine.
+
+## 6. Nginx gateway (stream passthrough)
+
+This deployment sits behind an nginx **stream** gateway (not HTTP TLS termination). Snippets are in `nginx-gateway/`. Replace `<APP_HOST>` with the Docker host IP/name that binds the video ports, then include both files in the gateway’s stream config and reload nginx.
+
+Verified in the field (2026-12-09):
+
+- SRT (UDP 8890) and WebRTC media (ICE UDP 8189) both work through this UDP proxy.
+- The ICE port number must be **identical** on the gateway and the app host (8189→8189).
+- The Router’s public MAVLink port on this deployment is **8086** (not 5761).
+
+External checks from a machine that can reach the public hostname:
+
+```bash
+nc -vz mavlink.router.oracium.ir 8443
+nc -vz mavlink.router.oracium.ir 8889
+# WHEP without a Bearer token → 400 or 401 is healthy (TLS + listener OK):
+curl -sk -o /dev/null -w '%{http_code}\n' -X POST \
+  "https://mavlink.router.oracium.ir:8889/dm/staging-check/cam0/whep" \
+  -H 'Content-Type: application/sdp' --data-binary $'v=0\n'
+# Token without a client certificate must fail (handshake error or HTTP 4xx):
+curl -sk -o /dev/null -w '%{http_code}\n' \
+  "https://mavlink.router.oracium.ir:8443/v1/token"
+```
+
+## 7. Pre-flight port check, start, and staging-check
+
+`scripts/staging-check.sh` reports clearly if a public port is already taken **before** you rely on `up`. Run it after `up`, or call the port probe yourself:
+
+```bash
+# Optional: fail fast if host ports are busy
+ss -lntu | grep -E ':(8443|8889|8890|8189|18088)\s' || true
+
+docker compose -f docker-compose.staging.yml --env-file .env up -d
+./scripts/staging-check.sh
+```
+
+Health URL uses the mapped host port (default **18088**):
+
+```bash
+curl -s "http://127.0.0.1:${VIDEO_CONTROL_HEALTH_PORT:-18088}/readyz" | python3 -m json.tool
+```
+
+## 8. First policy publish (mandatory when the cache is empty)
+
+The policy topic is **not compacted**. A fresh video-control with an empty cache stays at `/readyz` `ready=false` / `reason=policy_not_loaded` until Management publishes a new snapshot. On the first real deploy the last publish was old, the topic had nothing for a new consumer group, and ready stayed false until a fresh publish.
+
+1. In Management: ensure the DM Link + GCS Controller exist with a Connection.
+2. Publish policy.
+3. Confirm:
+
+```bash
+curl -s "http://127.0.0.1:${VIDEO_CONTROL_HEALTH_PORT:-18088}/readyz" | python3 -m json.tool
+```
+
+Expected (field values after the first successful publish):
+
+```json
+{
+  "ready": true,
+  "reason": "",
+  "policy_revision": 2,
+  "endpoints": 2,
+  "grants": 1,
+  "policy_source": "kafka"
+}
+```
+
+(`policy_revision` / counts will differ; `ready` must be `true` and `policy_revision` non-zero.)
+
+## 9. Ops
+
+```bash
+docker logs -f mavlink-device-video-control
+docker compose -f docker-compose.staging.yml --env-file .env restart mavlink-device-video-control
+```
+
+## 10. Rollback
+
+```bash
+docker compose -f docker-compose.staging.yml --env-file .env down
+# optional: docker volume rm <project>_video-policy
+```
+
+Router compose and containers are untouched.
+
+## 11. Troubleshooting
+
+| Symptom | Cause | Check |
+|---|---|---|
+| compose: port is already allocated (8088) | Host health port clash | Set `VIDEO_CONTROL_HEALTH_PORT=18088` (or free) |
+| `/readyz` policy_not_loaded | Empty cache + no Kafka history | **Publish policy from Management** (§8) |
+| token 403 | Fingerprint / grant missing | Policy revision; client cert |
+| SRT rejected | Auth hook deny / path regex | video-control logs; streamid form |
+| WHEP 401 | Missing/invalid Bearer | Connector token fetch |
+| No ICE | 8189 remapped or host SAN wrong | `VIDEO_PUBLIC_HOST`; gateway UDP 8189 |
+| Cert name mismatch | SAN ≠ public host | `openssl x509 -in certs/server.pem -noout -text` |
+| Kafka auth failure | Bad user/pass | Same creds as Router `.env` |

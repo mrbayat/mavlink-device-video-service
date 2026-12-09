@@ -1,0 +1,61 @@
+# Staging deploy next to the Router on shared_network.
+# Does not start Kafka or touch the Router compose.
+# From /opt/mission-planner/mavlink-group/mavlink-device-video-service/:
+#   docker compose -f docker-compose.staging.yml --env-file .env up -d
+
+name: mavlink-video-staging
+
+services:
+  mavlink-device-video-control:
+    image: ${VIDEO_CONTROL_IMAGE}
+    container_name: mavlink-device-video-control
+    restart: always
+    networks: [shared_network]
+    env_file: [.env]
+    environment:
+      # Ensure Router-compatible names are visible even if YAML has empty brokers.
+      KAFKA_BROKERS: ${KAFKA_BROKERS}
+      KAFKA_USERNAME: ${KAFKA_USERNAME}
+      KAFKA_PASSWORD: ${KAFKA_PASSWORD}
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./certs:/certs:ro
+      - ./config/video-control.staging.yaml:/config/video-control.yaml:ro
+      - video-policy:/var/lib/video-control
+    ports:
+      - "8443:8443"
+      # Host port is remappable; container always listens on 8088.
+      - "127.0.0.1:${VIDEO_CONTROL_HEALTH_PORT:-18088}:8088"
+    working_dir: /app
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8088/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  mavlink-device-video-mediamtx:
+    image: ${MEDIAMTX_IMAGE:-bluenviron/mediamtx:1.21.4}
+    container_name: mavlink-device-video-mediamtx
+    restart: always
+    networks: [shared_network]
+    depends_on:
+      - mavlink-device-video-control
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: ${VIDEO_PUBLIC_HOST:-${MTX_WEBRTCADDITIONALHOSTS:-}}
+    volumes:
+      - ./config/mediamtx.staging.yml:/mediamtx.yml:ro
+      - ./certs:/certs:ro
+    ports:
+      - "8890:8890/udp"
+      - "8889:8889/tcp"
+      - "8189:8189/udp"
+      - "127.0.0.1:9997:9997"
+      - "127.0.0.1:9998:9998"
+
+networks:
+  shared_network:
+    external: true
+
+volumes:
+  video-policy:

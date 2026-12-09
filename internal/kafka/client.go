@@ -16,6 +16,18 @@ type Client struct {
 	inner sarama.Client
 }
 
+// ApplySASL enables SASL PLAIN on sc when both username and password are set.
+// Matches mavlink-device-router-service/internal/kafka/client.go Open().
+func ApplySASL(sc *sarama.Config, username, password string) {
+	if username != "" && password != "" {
+		sc.Net.SASL.Enable = true
+		sc.Net.SASL.Handshake = true
+		sc.Net.SASL.Mechanism = sarama.SASLTypePlaintext
+		sc.Net.SASL.User = username
+		sc.Net.SASL.Password = password
+	}
+}
+
 // Open dials brokers. An empty broker list does not touch the network.
 // Consumer offsets start at the oldest message for a new group.
 func Open(brokers []string, timeout time.Duration, username, password string) (*Client, error) {
@@ -36,16 +48,9 @@ func Open(brokers []string, timeout time.Duration, username, password string) (*
 	sc.Consumer.Return.Errors = true
 	sc.Consumer.Offsets.Initial = sarama.OffsetOldest
 	sc.Consumer.Group.Rebalance.GroupStrategies = []sarama.BalanceStrategy{sarama.NewBalanceStrategyRange()}
-	if username != "" || password != "" {
-		if username == "" || password == "" {
-			return nil, errors.New("kafka: username and password must both be set")
-		}
-		sc.Net.SASL.Enable = true
-		sc.Net.SASL.Handshake = true
-		sc.Net.SASL.Mechanism = sarama.SASLTypePlaintext
-		sc.Net.SASL.User = username
-		sc.Net.SASL.Password = password
-	}
+	// Same rule as the Router (internal/kafka/client.go): SASL PLAIN only when
+	// both username and password are non-empty. No Kafka TLS.
+	ApplySASL(sc, username, password)
 	c, err := sarama.NewClient(brokers, sc)
 	if err != nil {
 		return nil, err

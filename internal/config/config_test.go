@@ -113,3 +113,45 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestKafkaEnvRouterNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"ca.pem", "server.pem", "server.key"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "cfg.yaml")
+	content := []byte("listen: \":8088\"\nmediamtx_api_url: \"http://127.0.0.1:9997\"\n" +
+		"tls:\n  ca_file: " + filepath.Join(dir, "ca.pem") + "\n" +
+		"  cert_file: " + filepath.Join(dir, "server.pem") + "\n" +
+		"  key_file: " + filepath.Join(dir, "server.key") + "\n" +
+		"policy:\n  cache_file: " + filepath.Join(dir, "policy.json") + "\n")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VIDEO_CONTROL_KAFKA_BROKERS", "")
+	t.Setenv("VIDEO_CONTROL_KAFKA_USERNAME", "")
+	t.Setenv("VIDEO_CONTROL_KAFKA_PASSWORD", "")
+	t.Setenv("KAFKA_BROKERS", "kafka:9092")
+	t.Setenv("KAFKA_USERNAME", "mavlink")
+	t.Setenv("KAFKA_PASSWORD", "secret")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Kafka.Brokers) != 1 || cfg.Kafka.Brokers[0] != "kafka:9092" {
+		t.Fatalf("brokers=%v", cfg.Kafka.Brokers)
+	}
+	if cfg.Kafka.Username != "mavlink" || cfg.Kafka.Password != "secret" {
+		t.Fatalf("creds=%q/%q", cfg.Kafka.Username, cfg.Kafka.Password)
+	}
+	t.Setenv("VIDEO_CONTROL_KAFKA_USERNAME", "override")
+	cfg2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.Kafka.Username != "override" {
+		t.Fatalf("VIDEO_CONTROL_* must win, got %q", cfg2.Kafka.Username)
+	}
+}

@@ -3,10 +3,12 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
 
@@ -67,7 +69,9 @@ type PolicyConfig struct {
 }
 
 // Load reads YAML from path, applies defaults, then env overrides, then validates.
+// A .env file is loaded the same way as the Router (cwd .env, then ../.env).
 func Load(path string) (*Config, error) {
+	_ = loadDotEnv()
 	cfg := defaults()
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -114,6 +118,27 @@ func defaults() *Config {
 	}
 }
 
+// loadDotEnv mirrors the Router's router/load.go: first existing .env or ../.env.
+func loadDotEnv() error {
+	for _, p := range []string{".env", filepath.Join("..", ".env")} {
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		return godotenv.Load(p)
+	}
+	return nil
+}
+
+func envFirst(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func applyEnv(cfg *Config) error {
 	set := func(key string, dest *string) {
 		if v := os.Getenv(key); v != "" {
@@ -133,10 +158,15 @@ func applyEnv(cfg *Config) error {
 	set("VIDEO_CONTROL_TOKEN_TTL", &cfg.Token.TTLRaw)
 	set("VIDEO_CONTROL_KAFKA_TOPIC", &cfg.Kafka.Topic)
 	set("VIDEO_CONTROL_KAFKA_GROUP_ID", &cfg.Kafka.GroupID)
-	set("VIDEO_CONTROL_KAFKA_USERNAME", &cfg.Kafka.Username)
-	set("VIDEO_CONTROL_KAFKA_PASSWORD", &cfg.Kafka.Password)
 	set("VIDEO_CONTROL_KAFKA_TIMEOUT", &cfg.Kafka.TimeoutRaw)
 	set("VIDEO_CONTROL_POLICY_CACHE_FILE", &cfg.Policy.CacheFile)
+	// Router-compatible names (staging). VIDEO_CONTROL_* wins when both are set.
+	if u := envFirst("VIDEO_CONTROL_KAFKA_USERNAME", "KAFKA_USERNAME"); u != "" {
+		cfg.Kafka.Username = u
+	}
+	if p := envFirst("VIDEO_CONTROL_KAFKA_PASSWORD", "KAFKA_PASSWORD"); p != "" {
+		cfg.Kafka.Password = p
+	}
 	if v := os.Getenv("VIDEO_CONTROL_TOKEN_MAX_ACTIVE"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -144,8 +174,8 @@ func applyEnv(cfg *Config) error {
 		}
 		cfg.Token.MaxActive = n
 	}
-	if v := os.Getenv("VIDEO_CONTROL_KAFKA_BROKERS"); v != "" {
-		brokers, err := splitBrokers(v)
+	if raw := envFirst("VIDEO_CONTROL_KAFKA_BROKERS", "KAFKA_BROKERS"); raw != "" {
+		brokers, err := splitBrokers(raw)
 		if err != nil {
 			return err
 		}

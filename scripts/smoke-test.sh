@@ -51,7 +51,10 @@ produce() {
   local payload="$1"
   local i
   for i in $(seq 1 30); do
-    if printf '%s\n' "$payload" | docker exec -i mavlink-video-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic mavlink.router.policy.events >/dev/null 2>&1; then
+    if printf '%s\n' "$payload" | docker exec -i mavlink-video-kafka /opt/kafka/bin/kafka-console-producer.sh \
+      --bootstrap-server localhost:9092 \
+      --producer.config /etc/kafka/client.properties \
+      --topic mavlink.router.policy.events >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
