@@ -1,0 +1,52 @@
+# The image is built from the repository alone; the build runs go vet and the
+# tests, so a failing test stops the pipeline before anything is deployed.
+build-and-push-develop:
+  stage: deploy-develop-pipeline
+  tags:
+    - matfa-software-project
+  script:
+    - source docker.env
+    - docker login -u $PRIVATE_DOCKER_REGISTRY_USER -p $PRIVATE_DOCKER_REGISTRY_PASSWORD $PRIVATE_DOCKER_REGISTRY_URL
+    - docker build -t $PRIVATE_DOCKER_REGISTRY_URL/$BASE_IMAGE:$CI_PIPELINE_ID -f $DOCKER_FILE .
+    - docker push $PRIVATE_DOCKER_REGISTRY_URL/$BASE_IMAGE:$CI_PIPELINE_ID
+  needs:
+    - job: startup-develop
+      artifacts: true
+  only:
+    - develop
+  retry: 1
+
+#########################################################################
+
+# Copies the compose file and the two config files, then recreates the two
+# video containers. On the server only .env (secrets) and certs/ are kept by
+# hand; this job never reads or changes them. The Router and the other
+# services are separate compose projects and are not touched.
+publish-to-server-develop:
+  stage: deploy-develop-pipeline
+  before_script:
+    - set -o allexport
+    - source server.env
+    - source docker.env
+    - set +o allexport
+
+    - mkdir -p ~/.ssh
+    - echo "$SSH_SERVER_PRIVATE_KEY" | base64 -d > ~/.ssh/id_rsa
+    - chmod 600 ~/.ssh/id_rsa
+    - eval "$(ssh-agent -s)"
+    - echo "$SSH_SERVER_PASSPHRASE" | ssh-add ~/.ssh/id_rsa
+  script:
+    - sed -i 's|APPLICATION_IMAGE|'"$PRIVATE_DOCKER_REGISTRY_URL"'\/'"$BASE_IMAGE"':'"$CI_PIPELINE_ID"'|g' ./devops/docker-compose.yml
+    - ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no $SSH_SERVER_HOST -p $SSH_SERVER_PORT "mkdir -p $APP_DIR/config"
+    - scp -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -P $SSH_SERVER_PORT ./devops/docker-compose.yml $SSH_SERVER_HOST:"$APP_DIR"
+    - scp -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -P $SSH_SERVER_PORT ./config/mediamtx.staging.yml ./config/video-control.staging.yaml $SSH_SERVER_HOST:"$APP_DIR/config/"
+    - ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no $SSH_SERVER_HOST -p $SSH_SERVER_PORT "cd $APP_DIR && docker compose -f docker-compose.yml up -d && docker compose -f docker-compose.yml ps"
+  only:
+    - develop
+  tags:
+    - matfa-software-project
+  needs:
+    - job: startup-develop
+      artifacts: true
+    - job: build-and-push-develop
+  retry: 1

@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"time"
 
-	"mavlink-device-router-service/mtls"
-
 	"mavlink-device-video-service/internal/authz"
 	"mavlink-device-video-service/internal/policy"
 	"mavlink-device-video-service/internal/token"
@@ -95,7 +93,7 @@ func (s *TokenServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "denied"})
 		return
 	}
-	fp := mtls.Fingerprint(r.TLS.PeerCertificates[0])
+	fp := authz.Fingerprint(r.TLS.PeerCertificates[0])
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
 	if err != nil {
 		s.denyMalformed(fp, "", "")

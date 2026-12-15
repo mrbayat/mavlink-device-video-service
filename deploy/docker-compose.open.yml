@@ -22,8 +22,12 @@ services:
 
   video-control:
     build:
-      context: ../..
-      dockerfile: mavlink-device-video-service/deploy/Dockerfile.video-control
+      context: ..
+      dockerfile: devops/dockerfiles/Dockerfile
+      args:
+        GO_IMAGE: golang:1.25
+        RUNTIME_IMAGE: alpine:3.20
+        GOPROXY: https://proxy.golang.org,direct
     container_name: mavlink-video-control-open
     restart: unless-stopped
     depends_on:

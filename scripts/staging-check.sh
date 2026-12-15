@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Run on the staging host after: docker compose -f docker-compose.staging.yml up -d
+# Run on the server after: docker compose -f docker-compose.yml up -d
 # PASS/FAIL summary; exit non-zero on any FAIL. Never prints secrets or tokens.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Prefer deploy/ when the operator copied compose next to certs there.
-if [[ -f "${ROOT}/deploy/docker-compose.staging.yml" && -d "${ROOT}/deploy/certs" ]]; then
+if [[ -f "${ROOT}/devops/docker-compose.yml" && -d "${ROOT}/deploy/certs" ]]; then
   DEPLOY="${ROOT}/deploy"
-elif [[ -f "${ROOT}/docker-compose.staging.yml" ]]; then
+elif [[ -f "${ROOT}/docker-compose.yml" || -f "${ROOT}/docker-compose.staging.yml" ]]; then
   DEPLOY="${ROOT}"
 else
   DEPLOY="${ROOT}/deploy"

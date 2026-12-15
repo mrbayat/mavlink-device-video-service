@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"mavlink-device-router-service/devcert"
+	"mavlink-device-video-service/internal/devcert"
 )
 
 const (

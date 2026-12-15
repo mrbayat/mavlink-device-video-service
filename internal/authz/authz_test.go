@@ -9,10 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
-
-	"mavlink-device-router-service/mtls"
 
 	"mavlink-device-video-service/internal/policy"
 	"mavlink-device-video-service/internal/token"
@@ -144,7 +143,9 @@ func TestDecideMediaMTXMatrix(t *testing.T) {
 	}
 }
 
-func TestFingerprintMatchesRouter(t *testing.T) {
+// The Router (mtls.Fingerprint) and Management use this exact form; the policy
+// snapshot is matched against it.
+func TestFingerprintIsLowercaseHexSHA256OfDER(t *testing.T) {
 	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -164,7 +165,8 @@ func TestFingerprintMatchesRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(cert.Raw)
-	if hex.EncodeToString(sum[:]) != mtls.Fingerprint(cert) {
-		t.Fatal("fingerprint mismatch")
+	got := Fingerprint(cert)
+	if got != hex.EncodeToString(sum[:]) || len(got) != 64 || got != strings.ToLower(got) || strings.Contains(got, ":") {
+		t.Fatalf("fingerprint %q", got)
 	}
 }

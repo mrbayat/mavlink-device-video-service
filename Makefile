@@ -62,7 +62,7 @@ staging-check:
 # Server deploy archive (compose, config, scripts, nginx snippets, STAGING.md).
 dist-staging:
 	mkdir -p dist/video-staging-$(VERSION)
-	cp deploy/docker-compose.staging.yml dist/video-staging-$(VERSION)/
+	cp devops/docker-compose.yml dist/video-staging-$(VERSION)/
 	cp .env.staging.example dist/video-staging-$(VERSION)/
 	cp deploy/STAGING.md dist/video-staging-$(VERSION)/
 	mkdir -p dist/video-staging-$(VERSION)/config \

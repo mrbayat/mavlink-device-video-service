@@ -1,0 +1,19 @@
+image: registry.hamdocker.ir/matfa/docker-images/docker:27.5.1
+
+variables:
+  APP_DIR: '/opt/mission-planner/mavlink-group/mavlink-device-video-service'
+
+  DOCKER_FILE: 'devops/dockerfiles/Dockerfile'
+  BASE_IMAGE: 'docker-images/software-project/mission-planner/mavlink-group/mavlink-device-video-control'
+
+  ############################################################################################################
+
+stages:
+  - startup-develop-pipeline
+  - deploy-develop-pipeline
+
+  ############################################################################################################
+
+include:
+  - local: 'devops/pipes-develop/startup.pipeline.yml'
+  - local: 'devops/pipes-develop/deploy.pipeline.yml'

@@ -1,0 +1,12 @@
+# Nothing secret or bulky goes into the build context.
+.git
+dist
+.env
+.env.*
+!.env.example
+!.env.staging.example
+deploy/certs
+deploy/dev-bench
+**/certs
+*.pem
+*.key

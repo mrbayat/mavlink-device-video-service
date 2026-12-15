@@ -1,0 +1,39 @@
+startup-develop:
+  stage: startup-develop-pipeline
+  tags:
+    - matfa-software-project
+  script:
+    - exec &>/dev/null
+    - |
+      if [ -z "$PRIVATE_DOCKER_REGISTRY" ]; then
+        echo "❌ PRIVATE_DOCKER_REGISTRY is empty!"
+        exit 1
+      fi
+
+      if [ -z "$GENERAL_PROJECT_SERVER" ]; then
+        echo "❌ GENERAL_PROJECT_SERVER is empty!"
+        exit 1
+      fi
+
+    - echo "$PRIVATE_DOCKER_REGISTRY" | base64 -d > docker.env
+    - source docker.env
+
+    - echo "$GENERAL_PROJECT_SERVER" | base64 -d > server_credentials.env
+    - source server_credentials.env
+    - export SSH_SERVER_PRIVATE_KEY=$SSH_SERVER_PRIVATE_KEY
+    - export SSH_SERVER_PORT=$SSH_SERVER_PORT
+    - export SSH_SERVER_HOST=$SSH_SERVER_HOST
+    - export SSH_SERVER_PASSPHRASE=$SSH_SERVER_PASSPHRASE
+
+    - echo "SSH_SERVER_HOST=$SSH_SERVER_HOST" > server.env
+    - echo "SSH_SERVER_PASSPHRASE=$SSH_SERVER_PASSPHRASE" >> server.env
+    - echo "SSH_SERVER_PORT=$SSH_SERVER_PORT" >> server.env
+    - echo "SSH_SERVER_PRIVATE_KEY=\"$(echo "$SSH_SERVER_PRIVATE_KEY" | base64)\"" >> server.env
+
+  artifacts:
+    paths:
+      - docker.env
+      - server.env
+    expire_in: 1h
+  only:
+    - develop

@@ -1,13 +1,18 @@
-# Staging deploy next to the Router on shared_network.
-# Does not start Kafka or touch the Router compose.
-# From /opt/mission-planner/mavlink-group/mavlink-device-video-service/:
-#   docker compose -f docker-compose.staging.yml --env-file .env up -d
+# Server deployment next to the Router on shared_network. Its own compose
+# project: it does not start Kafka and does not touch the Router's compose.
+#
+# The pipeline (devops/.gitlab-ci.yml, branch develop) replaces
+# APPLICATION_IMAGE with the image it built, copies this file and
+# config/*.staging.y*ml to the server and runs, in
+# /opt/mission-planner/mavlink-group/mavlink-device-video-service/:
+#   docker compose -f docker-compose.yml up -d
+# .env (secrets) and certs/ in that directory are kept by hand.
 
 name: mavlink-video-staging
 
 services:
   mavlink-device-video-control:
-    image: ${VIDEO_CONTROL_IMAGE}
+    image: APPLICATION_IMAGE
     container_name: mavlink-device-video-control
     restart: always
     networks: [shared_network]

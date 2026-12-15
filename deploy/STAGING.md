@@ -18,18 +18,49 @@ Additive and reversible. Does **not** edit or restart the Router compose.
 - Deploy directory on the server (sibling of the Router):  
   `/opt/mission-planner/mavlink-group/mavlink-device-video-service/`
 
-## 2. Build the image (Apple Silicon Mac → linux/amd64 server)
+## 1a. Normal way: the pipeline (CI/CD)
 
-From the workspace root `mavlink-router-group/` (build context needs the sibling router module):
+Every push to the `develop` branch on hamgit builds and deploys this service. Nothing is done by hand.
 
 ```bash
-TAG="$(date +%Y%m%d)-$(git -C mavlink-device-video-service rev-parse --short HEAD)"
+# on the Mac, in mavlink-device-video-service
+git push origin main:develop
+```
+
+What the pipeline does (`devops/.gitlab-ci.yml`, same shape as the Management and Router pipelines):
+
+1. `startup-develop`: reads the registry and server credentials from the CI variables `PRIVATE_DOCKER_REGISTRY` and `GENERAL_PROJECT_SERVER`.
+2. `build-and-push-develop`: `docker build -f devops/dockerfiles/Dockerfile .` and push as `…/mavlink-device-video-control:<pipeline id>`. The build runs `go vet` and all tests; if one fails, nothing is deployed.
+3. `publish-to-server-develop`: writes that image into `devops/docker-compose.yml`, copies it to the server as `docker-compose.yml` together with `config/mediamtx.staging.yml` and `config/video-control.staging.yaml`, and runs `docker compose -f docker-compose.yml up -d` in the deploy directory.
+
+What stays by hand on the server, once: `.env` (§4, §9a) and `certs/` (§5). The pipeline never reads or changes them. A change in `.env` needs `docker compose -f docker-compose.yml up -d` on the server, or the next pipeline run.
+
+What a run interrupts: both video containers are recreated when the image or a config file changed, so live video stops for about ten seconds. The Router, Management and MAVLink are not touched.
+
+One-time setup of the hamgit project (copy from the Management project):
+
+- Settings → CI/CD → General pipelines → CI/CD configuration file: `devops/.gitlab-ci.yml`
+- The variables `PRIVATE_DOCKER_REGISTRY` and `GENERAL_PROJECT_SERVER` must be visible to this project (they usually come from the group).
+- A runner with the tag `matfa-software-project` must be available to this project.
+
+Rollback: on the server, put the previous tag back into `image:` in `docker-compose.yml` (`docker images | grep video-control` lists them) and run `up -d`; or revert the commit and push to `develop` again.
+
+## 2. Manual build (fallback; Apple Silicon Mac → linux/amd64 server)
+
+Only when the pipeline cannot be used. From `mavlink-device-video-service/` (the repository builds on its own):
+
+```bash
+TAG="$(date +%Y%m%d)-$(git rev-parse --short HEAD)"
 IMAGE="registry.hamdocker.ir/matfa/docker-images/software-project/mission-planner/mavlink-group/mavlink-device-video-control:${TAG}"
 
 docker build --platform linux/amd64 \
-  -f mavlink-device-video-service/deploy/Dockerfile.video-control \
+  -f devops/dockerfiles/Dockerfile \
   -t "${IMAGE}" \
   .
+# The default base images and Go proxy are the hamdocker mirrors. For the
+# public ones add:
+#   --build-arg GO_IMAGE=golang:1.25 --build-arg RUNTIME_IMAGE=alpine:3.20 \
+#   --build-arg GOPROXY=https://proxy.golang.org,direct
 ```
 
 ### Option A — push to the registry
@@ -75,7 +106,7 @@ cd /opt/mission-planner/mavlink-group/mavlink-device-video-service
 Layout after unpack:
 
 ```text
-docker-compose.staging.yml
+docker-compose.yml
 .env.staging.example
 STAGING.md
 config/mediamtx.staging.yml
@@ -96,8 +127,10 @@ ROUTER_ENV=/opt/mission-planner/mavlink-group/mavlink-device-router-service/.env
 grep -vE '^(KAFKA_BROKERS|KAFKA_USERNAME|KAFKA_PASSWORD)=' .env > .env.tmp && mv .env.tmp .env
 grep -E '^(KAFKA_BROKERS|KAFKA_USERNAME|KAFKA_PASSWORD)=' "${ROUTER_ENV}" >> .env
 
-# Set the image tag you built/loaded and the public host (edit in place).
-# VIDEO_CONTROL_IMAGE=...:<tag>
+# Manual deploy only: write the image you built into the compose file
+# (the pipeline does this by itself).
+#   sed -i "s|APPLICATION_IMAGE|${IMAGE}|" docker-compose.yml
+# Set the public host (edit in place).
 # VIDEO_PUBLIC_HOST=mavlink.router.oracium.ir
 # MTX_WEBRTCADDITIONALHOSTS=mavlink.router.oracium.ir
 # VIDEO_CONTROL_HEALTH_PORT=18088   # change if 18088 is also taken
@@ -155,7 +188,7 @@ curl -sk -o /dev/null -w '%{http_code}\n' \
 # Optional: fail fast if host ports are busy
 ss -lntu | grep -E ':(8443|8889|8890|8189|18088)\s' || true
 
-docker compose -f docker-compose.staging.yml --env-file .env up -d
+docker compose -f docker-compose.yml up -d
 ./scripts/staging-check.sh
 ```
 
@@ -196,7 +229,7 @@ Expected (field values after the first successful publish):
 
 ```bash
 docker logs -f mavlink-device-video-control
-docker compose -f docker-compose.staging.yml --env-file .env restart mavlink-device-video-control
+docker compose -f docker-compose.yml restart mavlink-device-video-control
 ```
 
 ## 9a. Recording to MinIO
@@ -240,12 +273,12 @@ Sizes: about 0.65 GB per hour and stream at 1.4 Mbit/s. Local disk: at most 2 ho
 
 If MinIO is down or the settings are wrong, live video is not affected: video-control logs `recording upload failed` / `recording bucket not ready` (with a growing pause between attempts) or `recording uploads disabled`, and catches up when MinIO is back, for segments not older than 2 hours.
 
-Rollback of recording only: set `VIDEO_CONTROL_RECORDING_ENABLED=false` in `.env` and `record: false` in `config/mediamtx.staging.yml`, then `up -d`. The bucket and the volume stay; remove them by hand if wanted.
+Switching recording off: `VIDEO_CONTROL_RECORDING_ENABLED=false` in `.env` on the server and `up -d` stops the uploads at once. To also stop MediaMTX from writing local segments, set `record: false` in `config/mediamtx.staging.yml` in the repository and push to `develop` (a change made to that file on the server is overwritten by the next pipeline run). The bucket and the volume stay; remove them by hand if wanted.
 
 ## 10. Rollback
 
 ```bash
-docker compose -f docker-compose.staging.yml --env-file .env down
+docker compose -f docker-compose.yml down
 # optional: docker volume rm <project>_video-policy
 ```
 

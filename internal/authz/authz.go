@@ -2,6 +2,9 @@
 package authz
 
 import (
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"regexp"
 
@@ -121,4 +124,12 @@ func DecideMediaMTX(req MediaMTXRequest, tokens *token.Store) (token.Record, err
 		secret = req.Password
 	}
 	return tokens.Check(action, req.Path, secret)
+}
+
+// Fingerprint identifies a client certificate the way the Router and Management
+// do: lowercase hex SHA-256 of the DER certificate, no colons. The policy
+// snapshot carries the same value for every endpoint.
+func Fingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:])
 }

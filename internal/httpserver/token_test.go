@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"mavlink-device-router-service/devcert"
+	"mavlink-device-video-service/internal/devcert"
 
 	"mavlink-device-video-service/internal/policy"
 	"mavlink-device-video-service/internal/token"
