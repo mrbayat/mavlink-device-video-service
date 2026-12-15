@@ -125,7 +125,9 @@ MediaMTX image: **`bluenviron/mediamtx:1.21.4`**.
 
 MediaMTX records each stream to a local volume as 5-minute fragmented MP4 segments; video-control uploads finished segments to a private MinIO bucket and MinIO deletes them after `recording.retention_days` (default 7). Local segments are deleted by MediaMTX after 2 hours, so the disk is bounded and an object store outage only delays uploads. Live video does not depend on any of it. Settings, object layout and checks: `deploy/STAGING.md` §9a. Code: `internal/recording`.
 
-Not built yet: a per-DM-Link switch, recording events on Kafka, and listing/playback through Management.
+Recording can be switched off and on while running, for everything or for one DM Link, with `docker exec mavlink-device-video-control recording on|off [dm_link_id]` (`deploy/STAGING.md` §9a; code: `internal/recording/control.go`, `cmd/video-control/recording_cmd.go`).
+
+Not built yet: the same switch from Management, recording events on Kafka, and listing/playback through Management.
 
 ## Not in this phase
 

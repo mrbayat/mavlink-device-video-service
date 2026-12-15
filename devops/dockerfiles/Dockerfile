@@ -27,6 +27,9 @@ COPY --from=builder /out/video-control /video-control
 COPY config/video-control.local.yaml /config/video-control.yaml
 COPY devops/dockerfiles/entrypoint.sh /entrypoint.sh
 RUN chmod 0755 /entrypoint.sh
+# The operator's switch: docker exec mavlink-device-video-control recording off
+RUN printf '#!/bin/sh\nexec /video-control -config /config/video-control.yaml recording "$@"\n' > /usr/local/bin/recording \
+  && chmod 0755 /usr/local/bin/recording
 WORKDIR /
 EXPOSE 8088 8443
 ENTRYPOINT ["/entrypoint.sh"]

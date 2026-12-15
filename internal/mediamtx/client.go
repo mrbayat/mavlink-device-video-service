@@ -1,6 +1,7 @@
 package mediamtx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -148,12 +149,103 @@ func (c *Client) kick(ctx context.Context, prefix, id string) error {
 	return nil
 }
 
+// PathRecords returns, for every path configuration MediaMTX has (from its
+// file or added through the API), whether it records. Keys are configuration
+// names: a path name, or a rule starting with "~".
+func (c *Client) PathRecords(ctx context.Context) (map[string]bool, error) {
+	out := make(map[string]bool)
+	for page := 0; page < maxListPages; page++ {
+		q := fmt.Sprintf("/v3/config/paths/list?page=%d&itemsPerPage=%d", page, listPageSize)
+		body, status, err := c.do(ctx, http.MethodGet, q)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("mediamtx api status %d: %s", status, truncate(string(body), 200))
+		}
+		var pg struct {
+			PageCount int `json:"pageCount"`
+			Items     []struct {
+				Name   string `json:"name"`
+				Record bool   `json:"record"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(body, &pg); err != nil {
+			return nil, fmt.Errorf("decode path configurations: %w", err)
+		}
+		if pg.PageCount > maxListPages {
+			return nil, fmt.Errorf("mediamtx path configurations: too many pages")
+		}
+		for _, it := range pg.Items {
+			out[it.Name] = it.Record
+		}
+		if pg.PageCount <= page+1 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// DefaultRecordPath returns where MediaMTX writes the recording of a path
+// that has no recordPath of its own (pathDefaults.recordPath).
+func (c *Client) DefaultRecordPath(ctx context.Context) (string, error) {
+	body, status, err := c.do(ctx, http.MethodGet, "/v3/config/pathdefaults/get")
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("mediamtx api status %d: %s", status, truncate(string(body), 200))
+	}
+	var d struct {
+		RecordPath string `json:"recordPath"`
+	}
+	if err := json.Unmarshal(body, &d); err != nil {
+		return "", fmt.Errorf("decode path defaults: %w", err)
+	}
+	return d.RecordPath, nil
+}
+
+// SetPathRecord switches recording for one path configuration. A stream that
+// is being published is not interrupted by it. When the configuration does
+// not exist yet (a single path that so far fell under a rule), it is added;
+// everything but record then comes from MediaMTX's pathDefaults.
+func (c *Client) SetPathRecord(ctx context.Context, name string, record bool) error {
+	if name == "" {
+		return fmt.Errorf("mediamtx: empty path configuration name")
+	}
+	escaped := url.PathEscape(name)
+	patch, _ := json.Marshal(map[string]any{"record": record})
+	body, status, err := c.doBody(ctx, http.MethodPatch, "/v3/config/paths/patch/"+escaped, patch)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		add, _ := json.Marshal(map[string]any{"source": "publisher", "record": record})
+		body, status, err = c.doBody(ctx, http.MethodPost, "/v3/config/paths/add/"+escaped, add)
+		if err != nil {
+			return err
+		}
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("mediamtx set record on %s: status %d: %s", name, status, truncate(string(body), 200))
+	}
+	return nil
+}
+
 func (c *Client) do(ctx context.Context, method, path string) ([]byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	return c.doBody(ctx, method, path, nil)
+}
+
+func (c *Client) doBody(ctx context.Context, method, path string, payload []byte) ([]byte, int, error) {
+	var reader io.Reader
+	if payload != nil {
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
 		return nil, 0, fmt.Errorf("build request: %w", err)
 	}
-	if method == http.MethodPost {
+	if method == http.MethodPost || payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.httpClient.Do(req)

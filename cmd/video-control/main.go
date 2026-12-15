@@ -38,6 +38,13 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		return 2
 	}
+	if args := flag.Args(); len(args) > 0 {
+		if args[0] != "recording" {
+			fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
+			return 2
+		}
+		return runRecordingCommand(cfg, args[1:], os.Stdout, os.Stderr)
+	}
 
 	log := newLogger(cfg.LogLevel)
 	slog.SetDefault(log)
@@ -145,6 +152,16 @@ func run() int {
 				up.Run(ctx)
 			}()
 		}
+	}
+	// Keep MediaMTX recording what the operator's switch says. MediaMTX
+	// forgets it on every restart; the state file does not. This also runs
+	// when the uploads could not be started: MediaMTX records all the same.
+	if rec := cfg.Recording; rec.Enabled || rec.DisabledReason != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keepRecordingSwitch(ctx, rec.StateFile, rec.Dir, cfg.ReconcileInterval, cfg.MediaMTXTimeout, mtx, log)
+		}()
 	}
 
 	select {
@@ -310,6 +327,44 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+// keepRecordingSwitch applies the recording state file to MediaMTX now and
+// then every interval. A problem is logged when it starts and when it changes,
+// not on every round.
+func keepRecordingSwitch(ctx context.Context, stateFile, dir string, interval, timeout time.Duration, mtx recording.PathConfig, log *slog.Logger) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	lastErr := ""
+	for {
+		st, err := recording.LoadState(stateFile)
+		var changes []recording.Change
+		if err == nil {
+			actx, cancel := context.WithTimeout(ctx, 3*timeout)
+			changes, err = recording.Apply(actx, st, dir, mtx)
+			cancel()
+		}
+		for _, c := range changes {
+			log.Info("recording switched", "path", c.Name, "record", c.Record)
+		}
+		msg := ""
+		if err != nil && ctx.Err() == nil {
+			msg = err.Error()
+		}
+		if msg != lastErr {
+			if msg != "" {
+				log.Warn("recording switch not applied", "err", msg)
+			} else {
+				log.Info("recording switch applied again")
+			}
+			lastErr = msg
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 

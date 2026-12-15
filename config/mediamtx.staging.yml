@@ -46,24 +46,33 @@ webrtcAdditionalHosts: []
 srt: true
 srtAddress: :8890
 
+# Recording parameters, for every path. They are here and not on the path
+# rule below because a stream that is switched off or on by itself gets its
+# own path configuration through the API, and that inherits only from here.
+# MediaMTX writes fragmented MP4 segments to the local volume and
+# video-control uploads every finished segment to the object store.
+pathDefaults:
+  # The file name carries the start time and its time zone; video-control
+  # reads both and names the object in UTC. Do not change the name pattern
+  # without changing internal/recording.
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f_%z
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  # One object per 5 minutes: about 50 MB at 1.4 Mbit/s. A segment is
+  # uploaded once it is finished, so a recording appears up to 5 minutes
+  # plus half a minute after it was filmed.
+  recordSegmentDuration: 5m
+  # MediaMTX deletes local segments by itself after this long, uploaded or
+  # not. This bounds the disk (about 0.65 GB per hour and stream at full
+  # bitrate) and is also how long an object store outage can last without
+  # losing recordings.
+  recordDeleteAfter: 2h
+
 paths:
+  # The name of this rule must keep starting with "~^dm/": the recording
+  # switch (video-control "recording on|off") finds it by that.
   "~^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$":
     source: publisher
-    # Recording. MediaMTX writes fragmented MP4 segments to the local volume
-    # and video-control uploads every finished segment to the object store.
-    # The file name carries the start time and its time zone; video-control
-    # reads both and names the object in UTC. Do not change the name pattern
-    # without changing internal/recording.
+    # What MediaMTX does after its own restart, until video-control has
+    # applied the operator's switch again (a few seconds).
     record: true
-    recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f_%z
-    recordFormat: fmp4
-    recordPartDuration: 1s
-    # One object per 5 minutes: about 50 MB at 1.4 Mbit/s. A segment is
-    # uploaded once it is finished, so a recording appears up to 5 minutes
-    # plus half a minute after it was filmed.
-    recordSegmentDuration: 5m
-    # MediaMTX deletes local segments by itself after this long, uploaded or
-    # not. This bounds the disk (about 0.65 GB per hour and stream at full
-    # bitrate) and is also how long an object store outage can last without
-    # losing recordings.
-    recordDeleteAfter: 2h

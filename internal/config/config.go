@@ -88,6 +88,9 @@ type RecordingConfig struct {
 	MinIO  MinIOConfig   `yaml:"minio"`
 	// DisabledReason is set when recording was asked for but its settings are unusable.
 	DisabledReason string `yaml:"-"`
+	// StateFile holds the operator's on/off switch (the "recording" command).
+	// It must be on a volume that survives the container.
+	StateFile string `yaml:"state_file"`
 }
 
 // MinIOConfig is the object store. The values come from the environment
@@ -154,6 +157,7 @@ func defaults() *Config {
 			RetentionDays:   7,
 			ScanIntervalRaw: "15s",
 			SettleRaw:       "30s",
+			StateFile:       "/var/lib/video-control/recording-state.json",
 			MinIO:           MinIOConfig{Port: 9000},
 		},
 	}
@@ -313,6 +317,7 @@ func (c *Config) finalize() error {
 		return fmt.Errorf("recording.settle: %w", err)
 	}
 	c.Recording.Dir = strings.TrimSpace(c.Recording.Dir)
+	c.Recording.StateFile = strings.TrimSpace(c.Recording.StateFile)
 	c.Recording.Bucket = strings.TrimSpace(c.Recording.Bucket)
 	c.Recording.MinIO.Endpoint = strings.TrimSpace(c.Recording.MinIO.Endpoint)
 	c.Listen = strings.TrimSpace(c.Listen)
@@ -415,6 +420,9 @@ func (r RecordingConfig) validate() error {
 	}
 	if !filepath.IsAbs(r.Dir) {
 		return fmt.Errorf("recording.dir must be an absolute path")
+	}
+	if !filepath.IsAbs(r.StateFile) {
+		return fmt.Errorf("recording.state_file must be an absolute path")
 	}
 	if !bucketNameRE.MatchString(r.Bucket) {
 		return fmt.Errorf("recording.bucket must be 3 to 63 characters of a-z, 0-9 and '-'")

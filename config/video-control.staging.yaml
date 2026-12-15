@@ -37,3 +37,5 @@ recording:
   # and restart video-control; VIDEO_CONTROL_RECORDING_RETENTION_DAYS in .env
   # wins over this file.
   retention_days: 7
+  # The on/off switch set with "docker exec mavlink-device-video-control recording …".
+  state_file: /var/lib/video-control/recording-state.json

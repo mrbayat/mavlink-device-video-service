@@ -241,7 +241,8 @@ Settings:
 | What | Where | Default |
 |---|---|---|
 | MinIO connection | `.env`: `MINIO_ENDPOINT`, `MINIO_PORT`, `MINIO_USE_SSL`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | none (required) |
-| On/off | `recording.enabled` in `config/video-control.staging.yaml`, or `VIDEO_CONTROL_RECORDING_ENABLED` in `.env` | on |
+| The feature as a whole (uploads) | `recording.enabled` in `config/video-control.staging.yaml`, or `VIDEO_CONTROL_RECORDING_ENABLED` in `.env` | on |
+| Switching recording off and on while running | the `recording` command, see below | on, for every DM Link |
 | Bucket | `recording.bucket` | `mavlink-video-recordings` |
 | Days a recording is kept | `recording.retention_days`, or `VIDEO_CONTROL_RECORDING_RETENTION_DAYS` in `.env` | 7 |
 | Segment length, local keep time | `recordSegmentDuration`, `recordDeleteAfter` in `config/mediamtx.staging.yml` | 5m, 2h |
@@ -257,6 +258,27 @@ grep -c '^MINIO_' .env    # 5
 The MinIO container must be reachable by name from `shared_network`. The access key needs to create the bucket (or the bucket must exist), set its lifecycle, and put/stat objects in it.
 
 Bucket: created private when missing (no access policy is ever set). It belongs to this service: its lifecycle configuration is replaced at every start by one rule, `expire-recordings`, that deletes objects after the retention time and aborts unfinished multipart uploads after a day. Changing the retention needs only a restart of video-control.
+
+### Switching recording off and on
+
+On the server, at any time, without restarting anything and without interrupting live video:
+
+```bash
+docker exec mavlink-device-video-control recording status
+docker exec mavlink-device-video-control recording off                 # nothing is recorded
+docker exec mavlink-device-video-control recording on                  # record again
+docker exec mavlink-device-video-control recording off <dm_link_id>    # only this DM Link is not recorded
+docker exec mavlink-device-video-control recording on  <dm_link_id>
+```
+
+- The two switches are independent. The main switch off wins; switching it on again brings back each DM Link's own setting. A DM Link nobody has decided about is recorded.
+- The setting is kept in `recording-state.json` in the `video-policy` volume, so it survives restarts, deployments and a recreated container. MediaMTX itself forgets it when it restarts; video-control puts it back within `reconcile_interval` (10 s). In those seconds MediaMTX records as its file says (everything). The same holds while video-control is down and MediaMTX restarts.
+- Switching off ends the current file at that moment; it is uploaded like any other after about half a minute. Switching on starts a new file. Recordings already in MinIO are not touched.
+- video-control logs every change: `recording switched path=… record=…`. MediaMTX logs one `path not found` error the first time a DM Link is switched by itself; that is the question "does this stream have its own setting yet" and is harmless.
+- Exit code of the command: 0 applied; 1 saved but MediaMTX could not be told (the service keeps trying and logs `recording switch applied again`); 2 nothing changed (wrong input).
+- `saved, but NOT applied: MediaMTX writes recordings to …` means MediaMTX still runs an older `mediamtx.yml` (without `pathDefaults`). Restart it once, when no flight depends on video: `docker compose -f docker-compose.yml restart mavlink-device-video-mediamtx`.
+
+Limits: one camera per DM Link (`cam0`) can be switched by itself; the switch is not yet in Management.
 
 Objects: `dm/<dm_link_id>/cam<N>/<YYYY-MM-DD>/<HH-MM-SS>-<microseconds>.mp4`, date and time in UTC, with metadata `stream-path` and `started-at`. Each plays on its own (VLC, browsers).
 
