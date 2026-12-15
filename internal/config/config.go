@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,8 @@ type Config struct {
 	Token    TokenConfig    `yaml:"token"`
 	Kafka    KafkaConfig    `yaml:"kafka"`
 	Policy   PolicyConfig   `yaml:"policy"`
+
+	Recording RecordingConfig `yaml:"recording"`
 }
 
 // MediaMTXConfig is the Control API base URL.
@@ -66,6 +69,36 @@ type KafkaConfig struct {
 // PolicyConfig is the on-disk snapshot cache.
 type PolicyConfig struct {
 	CacheFile string `yaml:"cache_file"`
+}
+
+// RecordingConfig moves the segments MediaMTX records to an object store.
+// MediaMTX writes them under Dir and deletes them again by itself
+// (recordDeleteAfter); video-control only reads that directory.
+type RecordingConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Dir     string `yaml:"dir"`
+	Bucket  string `yaml:"bucket"`
+	// RetentionDays is how long the object store keeps a recording.
+	RetentionDays   int           `yaml:"retention_days"`
+	ScanIntervalRaw string        `yaml:"scan_interval"`
+	SettleRaw       string        `yaml:"settle"`
+	ScanInterval    time.Duration `yaml:"-"`
+	// Settle is how long a segment must be untouched before it counts as finished.
+	Settle time.Duration `yaml:"-"`
+	MinIO  MinIOConfig   `yaml:"minio"`
+	// DisabledReason is set when recording was asked for but its settings are unusable.
+	DisabledReason string `yaml:"-"`
+}
+
+// MinIOConfig is the object store. The values come from the environment
+// (MINIO_ENDPOINT, MINIO_PORT, MINIO_USE_SSL, MINIO_ACCESS_KEY,
+// MINIO_SECRET_KEY); the two keys are never read from the YAML file.
+type MinIOConfig struct {
+	Endpoint  string `yaml:"endpoint"`
+	Port      int    `yaml:"port"`
+	UseSSL    bool   `yaml:"use_ssl"`
+	AccessKey string `yaml:"-"`
+	SecretKey string `yaml:"-"`
 }
 
 // Load reads YAML from path, applies defaults, then env overrides, then validates.
@@ -114,6 +147,14 @@ func defaults() *Config {
 			Topic:      "mavlink.router.policy.events",
 			GroupID:    "mavlink-device-video-control",
 			TimeoutRaw: "5s",
+		},
+		Recording: RecordingConfig{
+			Dir:             "/recordings",
+			Bucket:          "mavlink-video-recordings",
+			RetentionDays:   7,
+			ScanIntervalRaw: "15s",
+			SettleRaw:       "30s",
+			MinIO:           MinIOConfig{Port: 9000},
 		},
 	}
 }
@@ -174,6 +215,41 @@ func applyEnv(cfg *Config) error {
 		}
 		cfg.Token.MaxActive = n
 	}
+	set("VIDEO_CONTROL_RECORDING_DIR", &cfg.Recording.Dir)
+	set("VIDEO_CONTROL_RECORDING_BUCKET", &cfg.Recording.Bucket)
+	set("MINIO_ENDPOINT", &cfg.Recording.MinIO.Endpoint)
+	set("MINIO_ACCESS_KEY", &cfg.Recording.MinIO.AccessKey)
+	set("MINIO_SECRET_KEY", &cfg.Recording.MinIO.SecretKey)
+	for _, e := range []struct {
+		key  string
+		dest *int
+	}{
+		{"MINIO_PORT", &cfg.Recording.MinIO.Port},
+		{"VIDEO_CONTROL_RECORDING_RETENTION_DAYS", &cfg.Recording.RetentionDays},
+	} {
+		if v := strings.TrimSpace(os.Getenv(e.key)); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", e.key, err)
+			}
+			*e.dest = n
+		}
+	}
+	for _, e := range []struct {
+		key  string
+		dest *bool
+	}{
+		{"MINIO_USE_SSL", &cfg.Recording.MinIO.UseSSL},
+		{"VIDEO_CONTROL_RECORDING_ENABLED", &cfg.Recording.Enabled},
+	} {
+		if v := strings.TrimSpace(os.Getenv(e.key)); v != "" {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", e.key, err)
+			}
+			*e.dest = b
+		}
+	}
 	if raw := envFirst("VIDEO_CONTROL_KAFKA_BROKERS", "KAFKA_BROKERS"); raw != "" {
 		brokers, err := splitBrokers(raw)
 		if err != nil {
@@ -228,6 +304,17 @@ func (c *Config) finalize() error {
 	if err != nil {
 		return fmt.Errorf("kafka.timeout: %w", err)
 	}
+	c.Recording.ScanInterval, err = time.ParseDuration(c.Recording.ScanIntervalRaw)
+	if err != nil {
+		return fmt.Errorf("recording.scan_interval: %w", err)
+	}
+	c.Recording.Settle, err = time.ParseDuration(c.Recording.SettleRaw)
+	if err != nil {
+		return fmt.Errorf("recording.settle: %w", err)
+	}
+	c.Recording.Dir = strings.TrimSpace(c.Recording.Dir)
+	c.Recording.Bucket = strings.TrimSpace(c.Recording.Bucket)
+	c.Recording.MinIO.Endpoint = strings.TrimSpace(c.Recording.MinIO.Endpoint)
 	c.Listen = strings.TrimSpace(c.Listen)
 	c.MediaMTXAPIURL = strings.TrimSpace(c.MediaMTXAPIURL)
 	c.LogLevel = strings.TrimSpace(c.LogLevel)
@@ -280,6 +367,12 @@ func (c *Config) Validate() error {
 	if c.Kafka.Timeout <= 0 {
 		return fmt.Errorf("kafka.timeout must be > 0")
 	}
+	// Recording is optional. A mistake in its settings must not keep live video
+	// from starting: it is switched off and the reason is kept for the log.
+	if err := c.Recording.validate(); err != nil {
+		c.Recording.Enabled = false
+		c.Recording.DisabledReason = err.Error()
+	}
 	if !c.Secured {
 		return nil
 	}
@@ -309,6 +402,40 @@ func (c *Config) Validate() error {
 	}
 	if err := mustFile(c.TLS.KeyFile, "tls.key_file"); err != nil {
 		return err
+	}
+	return nil
+}
+
+// S3 bucket naming, without dots: they break TLS host names and nothing here needs them.
+var bucketNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+
+func (r RecordingConfig) validate() error {
+	if !r.Enabled {
+		return nil
+	}
+	if !filepath.IsAbs(r.Dir) {
+		return fmt.Errorf("recording.dir must be an absolute path")
+	}
+	if !bucketNameRE.MatchString(r.Bucket) {
+		return fmt.Errorf("recording.bucket must be 3 to 63 characters of a-z, 0-9 and '-'")
+	}
+	if r.RetentionDays < 1 || r.RetentionDays > 3650 {
+		return fmt.Errorf("recording.retention_days must be between 1 and 3650")
+	}
+	if r.ScanInterval < time.Second || r.ScanInterval > 10*time.Minute {
+		return fmt.Errorf("recording.scan_interval must be between 1s and 10m")
+	}
+	if r.Settle < 5*time.Second || r.Settle > 10*time.Minute {
+		return fmt.Errorf("recording.settle must be between 5s and 10m")
+	}
+	if r.MinIO.Endpoint == "" || strings.ContainsAny(r.MinIO.Endpoint, "/: ") {
+		return fmt.Errorf("MINIO_ENDPOINT must be a host name or address, without scheme or port")
+	}
+	if r.MinIO.Port < 1 || r.MinIO.Port > 65535 {
+		return fmt.Errorf("MINIO_PORT must be between 1 and 65535")
+	}
+	if r.MinIO.AccessKey == "" || r.MinIO.SecretKey == "" {
+		return fmt.Errorf("MINIO_ACCESS_KEY and MINIO_SECRET_KEY are required when recording is enabled")
 	}
 	return nil
 }

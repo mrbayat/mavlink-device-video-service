@@ -23,3 +23,17 @@ kafka:
   timeout: "5s"
 policy:
   cache_file: /var/lib/video-control/policy.json
+# Finished recording segments go to MinIO. The connection comes from .env:
+# MINIO_ENDPOINT, MINIO_PORT, MINIO_USE_SSL, MINIO_ACCESS_KEY, MINIO_SECRET_KEY.
+# If those are missing or wrong, recording is switched off and live video
+# keeps working (see the log line "recording uploads disabled").
+recording:
+  enabled: true
+  dir: /recordings
+  # Created private if it does not exist. It belongs to this service: its
+  # lifecycle configuration is replaced by the retention rule below.
+  bucket: mavlink-video-recordings
+  # The object store deletes recordings older than this. Change the number
+  # and restart video-control; VIDEO_CONTROL_RECORDING_RETENTION_DAYS in .env
+  # wins over this file.
+  retention_days: 7

@@ -20,6 +20,7 @@ import (
 	"mavlink-device-video-service/internal/kafka"
 	"mavlink-device-video-service/internal/mediamtx"
 	"mavlink-device-video-service/internal/policy"
+	"mavlink-device-video-service/internal/recording"
 	"mavlink-device-video-service/internal/session"
 	"mavlink-device-video-service/internal/token"
 )
@@ -116,6 +117,34 @@ func run() int {
 			defer wg.Done()
 			runKafka(ctx, cfg, store, log, func(policy.Published) { signalPolicy() })
 		}()
+	}
+
+	// Recording is a side job: nothing above depends on it, and an object store
+	// that is down or slow only delays uploads.
+	if cfg.Recording.DisabledReason != "" {
+		log.Error("recording uploads disabled: settings are not usable", "err", cfg.Recording.DisabledReason)
+	}
+	if rec := cfg.Recording; rec.Enabled {
+		store, err := recording.NewMinIOStore(recording.MinIOOptions{
+			Endpoint:  rec.MinIO.Endpoint,
+			Port:      rec.MinIO.Port,
+			UseSSL:    rec.MinIO.UseSSL,
+			AccessKey: rec.MinIO.AccessKey,
+			SecretKey: rec.MinIO.SecretKey,
+		}, rec.Bucket, rec.RetentionDays, log)
+		if err != nil {
+			log.Error("recording disabled", "err", err.Error())
+		} else {
+			log.Info("recording uploads enabled", "dir", rec.Dir, "bucket", rec.Bucket,
+				"endpoint", rec.MinIO.Endpoint, "port", rec.MinIO.Port, "ssl", rec.MinIO.UseSSL,
+				"retention_days", rec.RetentionDays)
+			up := recording.NewUploader(rec.Dir, store, rec.ScanInterval, rec.Settle, log)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				up.Run(ctx)
+			}()
+		}
 	}
 
 	select {

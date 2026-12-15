@@ -22,6 +22,8 @@ services:
       - ./certs:/certs:ro
       - ./config/video-control.staging.yaml:/config/video-control.yaml:ro
       - video-policy:/var/lib/video-control
+      # Recordings written by MediaMTX. Read-only here: video-control only uploads them.
+      - video-recordings:/recordings:ro
     ports:
       - "8443:8443"
       # Host port is remappable; container always listens on 8088.
@@ -46,6 +48,7 @@ services:
     volumes:
       - ./config/mediamtx.staging.yml:/mediamtx.yml:ro
       - ./certs:/certs:ro
+      - video-recordings:/recordings
     ports:
       - "8890:8890/udp"
       - "8889:8889/tcp"
@@ -59,3 +62,4 @@ networks:
 
 volumes:
   video-policy:
+  video-recordings:

@@ -121,8 +121,14 @@ Only `^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$` is accepted. There is no `all_othe
 
 MediaMTX image: **`bluenviron/mediamtx:1.21.4`**.
 
+## Recording
+
+MediaMTX records each stream to a local volume as 5-minute fragmented MP4 segments; video-control uploads finished segments to a private MinIO bucket and MinIO deletes them after `recording.retention_days` (default 7). Local segments are deleted by MediaMTX after 2 hours, so the disk is bounded and an object store outage only delays uploads. Live video does not depend on any of it. Settings, object layout and checks: `deploy/STAGING.md` §9a. Code: `internal/recording`.
+
+Not built yet: a per-DM-Link switch, recording events on Kafka, and listing/playback through Management.
+
 ## Not in this phase
 
 - Agent and Connector fetching tokens (Phase 6b)
 - Panel viewer tokens (Phase 8)
-- SRT passphrase, WHEP TLS, presence, recording
+- SRT passphrase, presence, recording events and playback

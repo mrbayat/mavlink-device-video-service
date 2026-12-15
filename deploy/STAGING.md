@@ -199,6 +199,49 @@ docker logs -f mavlink-device-video-control
 docker compose -f docker-compose.staging.yml --env-file .env restart mavlink-device-video-control
 ```
 
+## 9a. Recording to MinIO
+
+What happens: MediaMTX records every `dm/<id>/cam<N>` stream to the `video-recordings` volume as 5-minute fragmented MP4 segments. video-control (which mounts that volume read-only) uploads each finished segment to the bucket `mavlink-video-recordings`. MediaMTX deletes local segments after 2 hours by itself, uploaded or not, so the disk is bounded even when MinIO is unreachable. Nothing in the Router, Management or the devices changes.
+
+Settings:
+
+| What | Where | Default |
+|---|---|---|
+| MinIO connection | `.env`: `MINIO_ENDPOINT`, `MINIO_PORT`, `MINIO_USE_SSL`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | none (required) |
+| On/off | `recording.enabled` in `config/video-control.staging.yaml`, or `VIDEO_CONTROL_RECORDING_ENABLED` in `.env` | on |
+| Bucket | `recording.bucket` | `mavlink-video-recordings` |
+| Days a recording is kept | `recording.retention_days`, or `VIDEO_CONTROL_RECORDING_RETENTION_DAYS` in `.env` | 7 |
+| Segment length, local keep time | `recordSegmentDuration`, `recordDeleteAfter` in `config/mediamtx.staging.yml` | 5m, 2h |
+
+Add the MinIO lines to `.env` without printing the keys, for example from the `.env` of an application that already uses the same MinIO:
+
+```bash
+OTHER_ENV=/path/to/that/application/.env
+grep -E '^MINIO_(ENDPOINT|PORT|USE_SSL|ACCESS_KEY|SECRET_KEY)=' "${OTHER_ENV}" >> .env
+grep -c '^MINIO_' .env    # 5
+```
+
+The MinIO container must be reachable by name from `shared_network`. The access key needs to create the bucket (or the bucket must exist), set its lifecycle, and put/stat objects in it.
+
+Bucket: created private when missing (no access policy is ever set). It belongs to this service: its lifecycle configuration is replaced at every start by one rule, `expire-recordings`, that deletes objects after the retention time and aborts unfinished multipart uploads after a day. Changing the retention needs only a restart of video-control.
+
+Objects: `dm/<dm_link_id>/cam<N>/<YYYY-MM-DD>/<HH-MM-SS>-<microseconds>.mp4`, date and time in UTC, with metadata `stream-path` and `started-at`. Each plays on its own (VLC, browsers).
+
+Check after `up -d`:
+
+```bash
+docker logs mavlink-device-video-control 2>&1 | grep -i recording | tail
+# recording uploads enabled ... -> recording bucket ready
+# about six minutes after a camera starts streaming: recording uploaded key=dm/.../cam0/...mp4
+docker exec mavlink-device-video-mediamtx ls -R /recordings | head
+```
+
+Sizes: about 0.65 GB per hour and stream at 1.4 Mbit/s. Local disk: at most 2 hours of that per stream. MinIO: retention days x hours streamed.
+
+If MinIO is down or the settings are wrong, live video is not affected: video-control logs `recording upload failed` / `recording bucket not ready` (with a growing pause between attempts) or `recording uploads disabled`, and catches up when MinIO is back, for segments not older than 2 hours.
+
+Rollback of recording only: set `VIDEO_CONTROL_RECORDING_ENABLED=false` in `.env` and `record: false` in `config/mediamtx.staging.yml`, then `up -d`. The bucket and the volume stay; remove them by hand if wanted.
+
 ## 10. Rollback
 
 ```bash
@@ -220,3 +263,7 @@ Router compose and containers are untouched.
 | No ICE | 8189 remapped or host SAN wrong | `VIDEO_PUBLIC_HOST`; gateway UDP 8189 |
 | Cert name mismatch | SAN ≠ public host | `openssl x509 -in certs/server.pem -noout -text` |
 | Kafka auth failure | Bad user/pass | Same creds as Router `.env` |
+| `recording uploads disabled` in the log | A `MINIO_*` value is missing or malformed | The log line names it; `MINIO_ENDPOINT` is a host only, no `http://`, no port |
+| `recording bucket not ready ... no such host` | MinIO is not on `shared_network` under that name | `docker network inspect shared_network` |
+| `recording bucket not ready ... Access Denied` | The key may not create the bucket or set its lifecycle | Create the bucket by hand or widen the key's policy |
+| No `recording uploaded` lines | No camera streaming, or less than about 6 minutes since it started | `docker exec mavlink-device-video-mediamtx ls -R /recordings` |
