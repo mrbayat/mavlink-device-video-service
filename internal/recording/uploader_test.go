@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -177,9 +178,13 @@ func TestObjectNamesAreUTC(t *testing.T) {
 	r.segment(testStream, "2026-12-15_12-22-48-818187_+0330.mp4", 10, time.Minute)
 	r.segment(testStream, "2026-12-16_01-10-00-000001_+0330.mp4", 10, time.Minute)
 	r.segment(testStream, "2026-12-15_20-00-00-000002_-0500.mp4", 10, time.Minute)
+	// A server whose clock is UTC: MediaMTX writes "Z", not "+0000". These are
+	// the names from the first deployment, which were silently left on disk.
+	r.segment(testStream, "2026-12-15_10-34-59-401712_Z.mp4", 10, time.Minute)
 	r.scan()
 	want := []string{
 		testStream + "/2026-12-15/08-52-48-818187.mp4",
+		testStream + "/2026-12-15/10-34-59-401712.mp4",
 		testStream + "/2026-12-15/21-40-00-000001.mp4",
 		testStream + "/2026-12-16/01-00-00-000002.mp4",
 	}
@@ -273,6 +278,26 @@ func TestDeletedSegmentsAreForgotten(t *testing.T) {
 	r.scan()
 	if len(r.up.uploaded) != 0 {
 		t.Fatalf("still remembers %v", r.up.uploaded)
+	}
+}
+
+// Files that look like recordings but cannot be used are reported, once, not
+// passed over in silence.
+func TestUnusableFilesAreReportedOnce(t *testing.T) {
+	r := newRig(t)
+	var logs strings.Builder
+	r.up.log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.segment(testStream, "2026-12-15_10-34-59-401712_UTC.mp4", 10, time.Minute)
+	r.segment(testStream, "2026-12-15_10-39-59-000000_Z.mp4", 10, time.Minute)
+	for i := 0; i < 4; i++ {
+		r.scan()
+		r.now = r.now.Add(15 * time.Second)
+	}
+	if n := strings.Count(logs.String(), "recording files are not being uploaded"); n != 1 {
+		t.Fatalf("reported %d times:\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), "401712_UTC.mp4") || len(r.store.uploads()) != 1 {
+		t.Fatalf("log:\n%s\nuploads %v", logs.String(), r.store.uploads())
 	}
 }
 

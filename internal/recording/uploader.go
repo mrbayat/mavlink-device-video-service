@@ -10,6 +10,8 @@ package recording
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"path/filepath"
@@ -45,8 +47,9 @@ var (
 	// Same shape as the MediaMTX path rule; anything else in the directory is not ours.
 	streamPathRE = regexp.MustCompile(`^dm/[A-Za-z0-9_-]{1,64}/cam[0-9]{1,2}$`)
 	// Segment file names as written with recordPath ".../%Y-%m-%d_%H-%M-%S-%f_%z":
-	// start time, microseconds, time zone. Without a zone the time is taken as UTC.
-	segmentNameRE = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(\d{6})(?:_([+-]\d{4}))?\.mp4$`)
+	// start time, microseconds, time zone. MediaMTX writes the zone as "+0330",
+	// or as "Z" when the clock is UTC. Without a zone the time is taken as UTC.
+	segmentNameRE = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(\d{6})(?:_(Z|[+-]\d{4}))?\.mp4$`)
 )
 
 // segmentStart reads the start time out of a segment file name.
@@ -56,7 +59,7 @@ func segmentStart(name string) (started time.Time, micros string, ok bool) {
 		return time.Time{}, "", false
 	}
 	layout, value := "2006-01-02_15-04-05", m[1]
-	if m[3] != "" {
+	if m[3] != "" && m[3] != "Z" {
 		layout, value = layout+"-0700", value+m[3]
 	}
 	t, err := time.Parse(layout, value)
@@ -77,6 +80,7 @@ type Uploader struct {
 
 	ready    bool             // Ensure has succeeded
 	uploaded map[string]int64 // object key -> size, for segments still on disk
+	skipped  string           // what the last scan could not use, to say it once
 	backoff  time.Duration
 	retryAt  time.Time
 }
@@ -136,7 +140,14 @@ func (u *Uploader) Scan(ctx context.Context) {
 		u.log.Info("recording bucket ready")
 	}
 
-	segments := u.finished(now)
+	segments, skipped := u.finished(now)
+	// A recording that is on disk and never uploaded must not go unnoticed.
+	if skipped != u.skipped {
+		u.skipped = skipped
+		if skipped != "" {
+			u.log.Warn("recording files are not being uploaded", "why", skipped)
+		}
+	}
 	seen := make(map[string]bool, len(segments))
 	for _, s := range segments {
 		seen[s.key] = true
@@ -186,12 +197,23 @@ func (u *Uploader) failed(msg, key string, err error, now time.Time) {
 	u.log.Warn(msg, "key", key, "err", err.Error(), "retry_in", u.backoff.String())
 }
 
-// finished lists the segments that are complete, oldest first.
-func (u *Uploader) finished(now time.Time) []segment {
-	var out []segment
+// finished lists the segments that are complete, oldest first, and says in a
+// few words what it found but could not use ("" when there is nothing).
+func (u *Uploader) finished(now time.Time) (out []segment, skipped string) {
+	unreadable, badName := 0, 0
+	example := ""
+	note := func(n *int, path string) {
+		*n++
+		if example == "" {
+			example = path
+		}
+	}
 	_ = filepath.WalkDir(u.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// A stream directory can vanish while we walk; skip what cannot be read.
+			// A missing recording directory is normal before the first stream.
+			if !errors.Is(err, fs.ErrNotExist) {
+				note(&unreadable, path)
+			}
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -210,11 +232,18 @@ func (u *Uploader) finished(now time.Time) []segment {
 		}
 		started, micros, ok := segmentStart(d.Name())
 		if !ok {
+			note(&badName, path)
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() == 0 || now.Sub(info.ModTime()) < u.settle {
-			return nil // gone, empty, or still being written
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				note(&unreadable, path)
+			}
+			return nil
+		}
+		if info.Size() == 0 || now.Sub(info.ModTime()) < u.settle {
+			return nil // empty, or still being written
 		}
 		out = append(out, segment{
 			// <stream>/<UTC date>/<UTC time>-<microseconds>.mp4: sorts by time,
@@ -232,5 +261,8 @@ func (u *Uploader) finished(now time.Time) []segment {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].meta["started-at"]+out[i].key < out[j].meta["started-at"]+out[j].key
 	})
-	return out
+	if unreadable+badName > 0 {
+		skipped = fmt.Sprintf("%d with a file name that is not understood, %d unreadable, for example %s", badName, unreadable, example)
+	}
+	return out, skipped
 }
